@@ -1,318 +1,147 @@
-import { useCallback, useMemo, useState } from 'react'
-import Header from './components/Header'
-import UploadView from './components/UploadView'
-import Dashboard from './components/Dashboard'
-import LoadingOverlay from './components/LoadingOverlay'
-import { parseCsv, buildTransaction, formatDate } from './lib/parser'
-import * as Storage from './lib/storage'
-import * as Stats from './lib/stats'
-import { fmtCurrency } from './lib/format'
+import {useEffect,useMemo,useRef,useState} from 'react'
+import Papa from 'papaparse'
+import {parseCsv,parseDate} from './lib/parser'
+import {fmtCurrency as money} from './lib/format'
+import {iqrUpperBound} from './lib/stats'
+import {TYPES,emptyWorkspace,loadWorkspace,saveWorkspace,clearLegacy,validateBackup,addStatement,balances,amount,merchantGroups,merchantKey,recurringGroups,suggestedType,transactionDetails} from './lib/workspace'
+import MonthlyChart from './components/charts/MonthlyChart'
+import CategoryChart from './components/charts/CategoryChart'
+import CategoryTrendChart from './components/charts/CategoryTrendChart'
+import WeekdayChart from './components/charts/WeekdayChart'
+import ModeChart from './components/charts/ModeChart'
+import OutlierChart from './components/charts/OutlierChart'
+import MerchantChart from './components/charts/MerchantChart'
+import './workspace.css'
 
-/** Restore any previously-saved transactions once, synchronously, before first paint. */
-function restoreSavedTransactions() {
-  try {
-    const saved = Storage.load()
-    if (saved && saved.length) {
-      return saved.map((t) =>
-        buildTransaction(t.id, t.dateStr ? new Date(t.dateStr) : null, t.remarks, t.withdrawal, t.deposit, t.balance),
-      )
-    }
-  } catch (e) {
-    console.warn('Could not restore saved data', e)
-  }
-  return []
+const MENU=[['Workspace',['Overview','Transactions','Accounts']],['Analytics',['Spending','Cash flow','Merchants','Recurring','Outliers']],['Manage',['Categories','Statements','Settings']]]
+const SYMBOL={Overview:'◫',Transactions:'⇄',Accounts:'▤',Spending:'◔','Cash flow':'↗',Merchants:'◇',Recurring:'⟳',Outliers:'⚑',Categories:'▧',Statements:'▱',Settings:'⚙'}
+const DEFAULT={q:'',from:'',to:'',account:'',category:'',type:'',mode:'',tag:'',outliers:false,exclude:false,sensitivity:1.5,sort:'dateStr',dir:-1}
+const moneySum=(rows,key)=>money(amount(rows,key))
+function download(name,text,mime='application/json'){
+  const url=URL.createObjectURL(new Blob([text],{type:mime})),a=document.createElement('a')
+  a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)
 }
-
-export default function App() {
-  const [transactions, setTransactions] = useState(restoreSavedTransactions)
-  const [hasLoadedOnce, setHasLoadedOnce] = useState(() => transactions.length > 0)
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState(null) // { messages, soft }
-
-  // Filters
-  const [search, setSearch] = useState('')
-  const [dateFrom, setDateFrom] = useState('')
-  const [dateTo, setDateTo] = useState('')
-  const [activeCategories, setActiveCategories] = useState(new Set())
-  const [activeModes, setActiveModes] = useState(new Set())
-  const [excludeOutliers, setExcludeOutliers] = useState(false)
-  const [sensitivity, setSensitivity] = useState('1.5')
-
-  // Sorting
-  const [sortState, setSortState] = useState({ key: 'date', dir: 'desc' })
-
-  /* ---------- File handling ---------- */
-  const handleFile = useCallback((file) => {
-    setError(null)
-    const name = (file.name || '').toLowerCase()
-    const isExcel = /\.xlsx?$/.test(name)
-    if (!name.endsWith('.csv') && !isExcel) {
-      setError({ messages: ['Please upload a .csv, .xls or .xlsx file exported from ICICI internet banking.'] })
-      return
-    }
-    setLoading(true)
-    const reader = new FileReader()
-    reader.onload = (e) => {
-      setTimeout(async () => {
-        try {
-          const parsed = isExcel
-            ? await (await import('./lib/excel')).parseExcel(e.target.result)
-            : parseCsv(e.target.result)
-          const { transactions: parsedTxns, errors } = parsed
-          if (parsedTxns.length === 0) {
-            setLoading(false)
-            setError({ messages: errors.length ? errors : ['No valid transactions were found in this file.'] })
-            return
-          }
-          if (errors.length) setError({ messages: errors, soft: true })
-          Storage.save(parsedTxns)
-          setTransactions(parsedTxns)
-          setHasLoadedOnce(true)
-          // Reset filters for the new dataset
-          setSearch('')
-          setDateFrom('')
-          setDateTo('')
-          setActiveCategories(new Set())
-          setActiveModes(new Set())
-          setExcludeOutliers(false)
-          setSensitivity('1.5')
-          setLoading(false)
-        } catch (err) {
-          console.error(err)
-          setLoading(false)
-          setError({ messages: ['Something went wrong while parsing this file: ' + err.message] })
-        }
-      }, 200)
-    }
-    reader.onerror = () => {
-      setLoading(false)
-      setError({ messages: ['Could not read the selected file.'] })
-    }
-    if (isExcel) reader.readAsArrayBuffer(file)
-    else reader.readAsText(file)
-  }, [])
-
-  const handleNewUpload = useCallback(() => {
-    setHasLoadedOnce(false)
-    setError(null)
-  }, [])
-
-  const handleClearData = useCallback(() => {
-    Storage.clear()
-    setTransactions([])
-    setHasLoadedOnce(false)
-    setError(null)
-  }, [])
-
-  const handleResetFilters = useCallback(() => {
-    setSearch('')
-    setDateFrom('')
-    setDateTo('')
-    setActiveCategories(new Set())
-    setActiveModes(new Set())
-    setExcludeOutliers(false)
-    setSensitivity('1.5')
-  }, [])
-
-  const toggleCategory = useCallback((cat) => {
-    setActiveCategories((prev) => {
-      const next = new Set(prev)
-      if (next.has(cat)) next.delete(cat)
-      else next.add(cat)
-      return next
-    })
-  }, [])
-
-  const toggleMode = useCallback((mode) => {
-    setActiveModes((prev) => {
-      const next = new Set(prev)
-      if (next.has(mode)) next.delete(mode)
-      else next.add(mode)
-      return next
-    })
-  }, [])
-
-  const handleSort = useCallback((key) => {
-    setSortState((prev) => {
-      if (prev.key === key) return { key, dir: prev.dir === 'asc' ? 'desc' : 'asc' }
-      return { key, dir: 'desc' }
-    })
-  }, [])
-
-  /* ---------- Derived data ---------- */
-  const categories = useMemo(() => Array.from(new Set(transactions.map((t) => t.category))).sort(), [transactions])
-  const modes = useMemo(() => Array.from(new Set(transactions.map((t) => t.paymentMode))).sort(), [transactions])
-
-  const filtered = useMemo(() => {
-    const searchLower = search.trim().toLowerCase()
-    const from = dateFrom ? new Date(dateFrom) : null
-    const to = dateTo ? new Date(dateTo) : null
-
-    return transactions.filter((t) => {
-      if (searchLower && !t.remarks.toLowerCase().includes(searchLower) && !t.merchant.toLowerCase().includes(searchLower)) return false
-      if (from && (!t.date || t.date < from)) return false
-      if (to && (!t.date || t.date > new Date(to.getTime() + 86399999))) return false
-      if (activeCategories.size > 0 && !activeCategories.has(t.category)) return false
-      if (activeModes.size > 0 && !activeModes.has(t.paymentMode)) return false
-      return true
-    })
-  }, [transactions, search, dateFrom, dateTo, activeCategories, activeModes])
-
-  const { outlierBound, outlierIds } = useMemo(() => {
-    const multiplier = parseFloat(sensitivity) || 1.5
-    const expenseAmounts = filtered.filter((t) => t.withdrawal > 0).map((t) => t.withdrawal)
-    const bound = Stats.iqrUpperBound(expenseAmounts, multiplier)
-    const ids = new Set(filtered.filter((t) => t.withdrawal > bound).map((t) => t.id))
-    return { outlierBound: bound, outlierIds: ids }
-  }, [filtered, sensitivity])
-
-  const sortedFiltered = useMemo(() => {
-    const { key, dir } = sortState
-    const mult = dir === 'asc' ? 1 : -1
-    return filtered.slice().sort((a, b) => {
-      let av = a[key]
-      let bv = b[key]
-      if (key === 'date') {
-        av = a.date ? a.date.getTime() : 0
-        bv = b.date ? b.date.getTime() : 0
-      }
-      if (av < bv) return -1 * mult
-      if (av > bv) return 1 * mult
-      return 0
-    })
-  }, [filtered, sortState])
-
-  /** Rows used for KPI/chart math: excludes flagged outliers if the toggle is on. */
-  const effectiveRows = useMemo(() => {
-    if (!excludeOutliers) return sortedFiltered
-    return sortedFiltered.filter((t) => !outlierIds.has(t.id))
-  }, [sortedFiltered, excludeOutliers, outlierIds])
-
-  const kpis = useMemo(() => {
-    const rows = effectiveRows
-    const income = rows.reduce((s, t) => s + t.deposit, 0)
-    const expense = rows.reduce((s, t) => s + t.withdrawal, 0)
-    const balanceRows = rows.filter((t) => t.date)
-    const currentBalance = balanceRows.length ? balanceRows[balanceRows.length - 1].balance : 0
-
-    const byMonth = {}
-    rows.forEach((t) => {
-      if (!t.date) return
-      const key = t.date.getFullYear() + '-' + String(t.date.getMonth() + 1).padStart(2, '0')
-      byMonth[key] = (byMonth[key] || 0) + t.withdrawal
-    })
-    const monthlyTotals = Object.values(byMonth)
-
-    return {
-      income,
-      expense,
-      net: income - expense,
-      balance: currentBalance,
-      count: rows.length,
-      avgMonthly: Stats.mean(monthlyTotals),
-      medianMonthly: Stats.median(monthlyTotals),
-    }
-  }, [effectiveRows])
-
-  const { outlierCount, outlierAmount } = useMemo(() => {
-    const outlierRows = sortedFiltered.filter((t) => outlierIds.has(t.id))
-    return { outlierCount: outlierRows.length, outlierAmount: outlierRows.reduce((s, t) => s + t.withdrawal, 0) }
-  }, [sortedFiltered, outlierIds])
-
-  const outlierSummary = useMemo(() => {
-    const count = outlierIds.size
-    if (count === 0) return 'No outliers detected in the current view at this sensitivity.'
-    const boundText = isFinite(outlierBound) ? fmtCurrency(outlierBound) : '—'
-    return (
-      count +
-      ' transaction' +
-      (count === 1 ? '' : 's') +
-      ' above ' +
-      boundText +
-      ' flagged as outliers, totaling ' +
-      fmtCurrency(outlierAmount) +
-      (excludeOutliers ? ' — currently excluded from KPIs and charts.' : ' — currently included in KPIs and charts.')
-    )
-  }, [outlierIds, outlierBound, outlierAmount, excludeOutliers])
-
-  /* ---------- Export ---------- */
-  const handleExport = useCallback(() => {
-    if (sortedFiltered.length === 0) return
-    const header = ['Date', 'Remarks', 'Category', 'Payment Mode', 'Withdrawal', 'Deposit', 'Balance', 'Outlier']
-    const rows = sortedFiltered.map((t) => [
-      formatDate(t.date),
-      t.remarks.replace(/"/g, '""'),
-      t.category,
-      t.paymentMode,
-      t.withdrawal.toFixed(2),
-      t.deposit.toFixed(2),
-      t.balance.toFixed(2),
-      outlierIds.has(t.id) ? 'Yes' : 'No',
-    ])
-    const csv = [header, ...rows].map((r) => r.map((v) => '"' + v + '"').join(',')).join('\n')
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = 'transactions_filtered_' + new Date().toISOString().slice(0, 10) + '.csv'
-    document.body.appendChild(a)
-    a.click()
-    document.body.removeChild(a)
-    URL.revokeObjectURL(url)
-  }, [sortedFiltered, outlierIds])
-
-  const showDashboard = hasLoadedOnce && transactions.length > 0
-
-  const filterProps = {
-    search,
-    setSearch,
-    dateFrom,
-    setDateFrom,
-    dateTo,
-    setDateTo,
-    categories: activeCategories,
-    modes: activeModes,
-    onToggleCategory: toggleCategory,
-    onToggleMode: toggleMode,
-    excludeOutliers,
-    setExcludeOutliers,
-    sensitivity,
-    setSensitivity,
-    outlierSummary,
-    onResetAll: handleResetFilters,
+const readableDate=s=>s?s.split('-').reverse().join('/'):'—'
+const chartRows=rows=>rows.map(r=>({...r,date:parseDate(r.dateStr)}))
+const totalBy=(rows,type,key)=>amount(rows.filter(r=>r.type===type),key)
+function Button({children,onClick,primary=false,disabled=false,title}){return <button className={primary?'ws-button primary':'ws-button'} type="button" onClick={onClick} disabled={disabled} title={title}>{children}</button>}
+function Panel({title,action,children,subtitle}){return <section className="ws-panel"><header><div><h2>{title}</h2>{subtitle&&<p>{subtitle}</p>}</div>{action}</header>{children}</section>}
+function Metric({label,value,detail}){return <div className="ws-metric"><span>{label}</span><strong>{value}</strong>{detail&&<small>{detail}</small>}</div>}
+function Empty({children}){return <div className="ws-empty">{children}</div>}
+function Table({headers,children}){return <div className="ws-table-wrap"><table className="ws-table"><thead><tr>{headers.map((h,i)=><th key={i}>{h}</th>)}</tr></thead><tbody>{children}</tbody></table></div>}
+function Select({value,onChange,options,label,blank}){return <label className="ws-field"><span>{label}</span><select value={value} onChange={e=>onChange(e.target.value)}>{blank&&<option value="">{blank}</option>}{options.map(o=><option key={typeof o==='string'?o:o.id} value={typeof o==='string'?o:o.id}>{typeof o==='string'?o:o.name}</option>)}</select></label>}
+function TextField({label,value,onChange,type='text',placeholder}){return <label className="ws-field"><span>{label}</span><input type={type} value={value} placeholder={placeholder} onChange={e=>onChange(e.target.value)}/></label>}
+function TransactionTable({rows,open,selected,filter,setFilter,outlierIds,compact,onBulk,limit=75}){
+  const [page,setPage]=useState(0),[checked,setChecked]=useState([]),[category,setCategory]=useState(''),[kind,setKind]=useState('')
+  const pages=Math.max(1,Math.ceil(rows.length/limit)),p=Math.min(page,pages-1)
+  const visible=rows.slice(p*limit,(p+1)*limit),rowIds=new Set(rows.map(r=>r.id)),chosen=checked.filter(id=>rowIds.has(id))
+  const sort=key=>setFilter({...filter,sort:key,dir:filter.sort===key?-filter.dir:-1})
+  const columns=[['dateStr','Date'],['merchant','Counterparty'],['category','Category'],['type','Classification'],['withdrawal','Money out'],['deposit','Money in'],['balance','Balance']]
+  return <div className={compact?'ws-compact':''}>
+    {onBulk&&chosen.length>0&&<div className="ws-bulk"><strong>{chosen.length} selected</strong><input aria-label="Bulk category" placeholder="Category" value={category} onChange={e=>setCategory(e.target.value)}/><select aria-label="Bulk classification" value={kind} onChange={e=>setKind(e.target.value)}><option value="">Keep classification</option>{TYPES.map(t=><option key={t}>{t}</option>)}</select><Button onClick={()=>{onBulk(chosen,{...(category.trim()?{category:category.trim()}:{}),...(kind?{type:kind}:{})});setChecked([])}}>Apply</Button><Button onClick={()=>setChecked([])}>Cancel</Button></div>}
+    <Table headers={[...(onBulk?[<input type="checkbox" aria-label="Select visible transactions" checked={visible.length>0&&visible.every(r=>checked.includes(r.id))} onChange={e=>setChecked(e.target.checked?[...new Set([...checked,...visible.map(r=>r.id)])]:checked.filter(id=>!visible.some(r=>r.id===id)))}/>]:[]),...columns.map(([key,label])=><button className="ws-sort" onClick={()=>sort(key)}>{label}{filter.sort===key?(filter.dir===1?' ↑':' ↓'):''}</button>)]}>
+      {visible.map(r=><tr key={r.id} className={r.id===selected?'selected':''} onClick={()=>open(r.id)}>
+        {onBulk&&<td onClick={e=>e.stopPropagation()}><input aria-label={'Select '+r.merchant} type="checkbox" checked={checked.includes(r.id)} onChange={e=>setChecked(e.target.checked?[...checked,r.id]:checked.filter(id=>id!==r.id))}/></td>}
+        <td className="ws-num">{readableDate(r.dateStr)}</td><td><button className="ws-link" onClick={e=>{e.stopPropagation();open(r.id)}}>{r.merchant}</button><small className="ws-muted ws-truncate" title={r.remarks}>{r.remarks}</small>{outlierIds.has(r.id)&&<span className="ws-warning">Flagged</span>}</td>
+        <td>{r.category}</td><td><span className="ws-chip">{r.type}</span></td><td className="ws-num">{r.withdrawal?money(r.withdrawal):'—'}</td><td className="ws-num positive">{r.deposit?money(r.deposit):'—'}</td><td className="ws-num">{money(r.balance)}</td>
+      </tr>)}
+    </Table>
+    {!rows.length&&<Empty>No transactions match this view.</Empty>}
+    <div className="ws-pagination"><span>{rows.length? p*limit+1:0}–{Math.min(rows.length,(p+1)*limit)} of {rows.length.toLocaleString('en-IN')}</span><Button disabled={!p} onClick={()=>setPage(p-1)}>Previous</Button><span>{p+1} / {pages}</span><Button disabled={p+1>=pages} onClick={()=>setPage(p+1)}>Next</Button></div>
+  </div>
+}
+function Inspector({row,close,change,rule,categories}){
+  const details=transactionDetails(row)
+  return <aside className="ws-inspector"><div className="ws-inspector-header"><h2>Transaction details</h2><Button onClick={close}>×</Button></div><div className="ws-inspector-body" key={row.id}>
+    <small>{readableDate(row.dateStr)} · {row.paymentMode}</small><h2 className="ws-large">{money(row.deposit-row.withdrawal)}</h2>
+    <TextField label="Counterparty" value={row.merchant} onChange={merchant=>change({merchant})}/>
+    <Select label="Category" value={row.category} onChange={category=>change({category})} options={[...new Set([...categories,row.category])]}/>
+    <Select label="Financial classification" value={row.type} onChange={type=>change({type})} options={TYPES}/>
+    {row.type==='Unclassified'&&suggestedType(row)!=='Unclassified'&&<Button onClick={()=>change({type:suggestedType(row)})}>Confirm suggested {suggestedType(row).toLowerCase()}</Button>}
+    <TextField label="Tags (comma separated)" value={(row.tags||[]).join(',')} onChange={s=>change({tags:s.split(',')})}/>
+    <TextField label="Note" value={row.note||''} onChange={note=>change({note})}/>
+    <Button disabled={!merchantKey(row)} onClick={rule}>Apply category & type to this merchant</Button>
+    <dl><dt>Running balance</dt><dd>{money(row.balance)}</dd><dt>Possible reference</dt><dd>{details.reference}</dd><dt>UPI ID</dt><dd>{details.upi}</dd><dt>Mandate reference</dt><dd>{details.mandate}</dd><dt>Original narration</dt><dd className="ws-raw">{row.remarks}</dd></dl>
+    <p className="ws-muted">A bank narration may not identify the actual beneficiary. Reference fields are best-effort interpretations.</p>
+  </div></aside>
+}
+export default function App(){
+  const [data,setData]=useState(loadWorkspace),[undo,setUndo]=useState([]),[redo,setRedo]=useState([])
+  const [page,setPage]=useState('Overview'),[tabs,setTabs]=useState(['Overview']),[filters,setFilters]=useState({}),[selected,setSelected]=useState(null)
+  const [collapsed,setCollapsed]=useState(false),[groups,setGroups]=useState({}),[mobile,setMobile]=useState(false),[showFilters,setShowFilters]=useState(false),[split,setSplit]=useState(''),[compact,setCompact]=useState(false)
+  const [theme,setTheme]=useState(()=>localStorage.getItem('statement_theme')||'system'),[persist,setPersist]=useState(()=>localStorage.getItem('statement_persist')!=='off'),[notice,setNotice]=useState(''),[error,setError]=useState(''),[modal,setModal]=useState(false),[busy,setBusy]=useState(false)
+  const [pending,setPending]=useState(null),[account,setAccount]=useState(''),[newAccount,setNewAccount]=useState('ICICI'),[dedupe,setDedupe]=useState(true),[categoryName,setCategoryName]=useState(''),[viewName,setViewName]=useState('')
+  const [merchant,setMerchant]=useState(''),[importReport,setImportReport]=useState(null)
+  const fileRef=useRef(null),backupRef=useRef(null),searchRef=useRef(null)
+  const f=filters[page]||DEFAULT
+  const setF=next=>setFilters(old=>({...old,[page]:next}))
+  const go=(name,patch)=>{setPage(name);setTabs(old=>old.includes(name)?old:[...old,name]);setMobile(false);if(patch)setFilters(old=>({...old,[name]:{...DEFAULT,...patch}}))}
+  const edit=next=>{setUndo(old=>[...old.slice(-19),data]);setRedo([]);setData(next)}
+  const undoEdit=()=>{if(undo.length){setRedo(old=>[...old,data]);setData(undo.at(-1));setUndo(old=>old.slice(0,-1));setNotice('Change undone.')}}
+  const redoEdit=()=>{if(redo.length){setUndo(old=>[...old,data]);setData(redo.at(-1));setRedo(old=>old.slice(0,-1));setNotice('Change restored.')}}
+  useEffect(()=>{try{if(persist)saveWorkspace(data);else localStorage.removeItem('statement_workspace_v1');localStorage.setItem('statement_persist',persist?'on':'off')}catch{setError('Local storage is unavailable or full. Export a backup before leaving.')}},[data,persist])
+  useEffect(()=>{const media=matchMedia('(prefers-color-scheme: dark)');const apply=()=>{document.documentElement.dataset.theme=theme==='system'?(media.matches?'dark':'light'):theme};apply();media.addEventListener('change',apply);localStorage.setItem('statement_theme',theme);return()=>media.removeEventListener('change',apply)},[theme])
+  useEffect(()=>{const handler=e=>{if((e.metaKey||e.ctrlKey)&&e.key==='k'){e.preventDefault();go('Transactions');setShowFilters(true);requestAnimationFrame(()=>searchRef.current?.focus())}if(e.key==='Escape'){setSelected(null);setModal(false);setMobile(false)}};window.addEventListener('keydown',handler);return()=>window.removeEventListener('keydown',handler)},[])
+  const filtered=useMemo(()=>data.rows.filter(r=>(!f.account||r.accountId===f.account)&&(!f.from||r.dateStr>=f.from)&&(!f.to||r.dateStr<=f.to)&&(!f.category||r.category===f.category)&&(!f.type||r.type===f.type)&&(!f.mode||r.paymentMode===f.mode)&&(!f.tag||(r.tags||[]).some(t=>t.trim().toLowerCase()===f.tag.toLowerCase()))&&(!f.q||[r.remarks,r.merchant,r.note,...(r.tags||[])].join(' ').toLowerCase().includes(f.q.toLowerCase()))),[data.rows,f])
+  const bound=iqrUpperBound(filtered.filter(r=>r.withdrawal>0).map(r=>r.withdrawal),Number(f.sensitivity)||1.5)
+  const outlierIds=new Set(filtered.filter(r=>r.withdrawal>bound).map(r=>r.id))
+  const rows=filtered.filter(r=>(!f.outliers||outlierIds.has(r.id))&&(!f.exclude||!outlierIds.has(r.id))).sort((a,b)=>{const x=a[f.sort],y=b[f.sort];return (x<y?-1:x>y?1:0)*f.dir||a.order-b.order})
+  const chart=chartRows(rows), spending=chart.filter(r=>r.type==='Spending')
+  const accountBalances=balances(data).filter(a=>!f.account||a.id===f.account),periodBalances=balances(data,f.to).filter(a=>!f.account||a.id===f.account)
+  const balanceTotal=xs=>xs.length&&xs.every(a=>a.balance!==null)?money(xs.reduce((s,a)=>s+a.balance,0)):'—'
+  const current=data.rows.find(r=>r.id===selected)
+  const modes=[...new Set(data.rows.map(r=>r.paymentMode))].sort(),cats=[...new Set([...data.categories,...data.rows.map(r=>r.category)])].sort()
+  const tags=[...new Set(data.rows.flatMap(r=>(r.tags||[]).map(t=>t.trim()).filter(Boolean)))].sort()
+  const updateRows=(ids,patch)=>{const set=new Set(ids);edit({...data,rows:data.rows.map(r=>set.has(r.id)?{...r,...patch}:r),categories:patch.category?[...new Set([...data.categories,patch.category])]:data.categories})}
+  const applyRule=()=>{if(!current)return;const key=merchantKey(current);if(!key)return;const rule={category:current.category,type:current.type};edit({...data,rules:{...data.rules,[key]:rule},rows:data.rows.map(r=>merchantKey(r)===key?{...r,...rule}:r)});setNotice('Merchant rule saved and applied to matching transactions.')}
+  async function readFile(file){
+    if(!file)return;setBusy(true);setError('');setPending(null);setImportReport(null)
+    try{if(!/\.(csv|xls|xlsx)$/i.test(file.name))throw Error('Choose CSV, XLS or XLSX.')
+      const parsed=/\.csv$/i.test(file.name)?parseCsv(await file.text()):(await import('./lib/excel')).parseExcel(await file.arrayBuffer())
+      if(!parsed.transactions.length)throw Error(parsed.errors.join(' ')||'No transactions found.')
+      setPending({name:file.name,parsed});setAccount(data.accounts[0]?.id||'');setNewAccount('ICICI')
+    }catch(e){setError(e.message)}finally{setBusy(false)}
   }
-
-  return (
-    <>
-      <Header hasData={showDashboard} onNewUpload={handleNewUpload} onClearData={handleClearData} />
-
-      <main className="max-w-[1440px] mx-auto px-4 sm:px-6 py-6 sm:py-10">
-        {!showDashboard ? (
-          <UploadView onFile={handleFile} error={error} />
-        ) : (
-          <Dashboard
-            filters={filterProps}
-            visibleRows={sortedFiltered}
-            effectiveRows={effectiveRows}
-            categories={categories}
-            modes={modes}
-            outlierIds={outlierIds}
-            outlierBound={outlierBound}
-            kpis={kpis}
-            outlierCount={outlierCount}
-            outlierAmount={outlierAmount}
-            sortState={sortState}
-            onSort={handleSort}
-            onExport={handleExport}
-          />
-        )}
+  function commitImport(){try{const next=addStatement(data,pending.parsed,pending.name,account,newAccount,dedupe);edit(next);setImportReport(next.statements.at(-1));setPending(null);setNotice('Statement imported. Review reconciliation results.');go('Statements')}catch(e){setError(e.message)}}
+  function exportRows(){download('transactions.csv',Papa.unparse(rows.map(r=>({Date:r.dateStr,Counterparty:r.merchant,Remarks:r.remarks,Category:r.category,Classification:r.type,Payment:r.paymentMode,Withdrawal:r.withdrawal,Deposit:r.deposit,Balance:r.balance,Tags:(r.tags||[]).join(', '),Note:r.note||''})),{escapeFormulae:true}),'text/csv;charset=utf-8')}
+  function openImport(){setPending(null);setError('');setImportReport(null);setModal(true)}
+  const table=(rs=rows,bulk=false)=><TransactionTable rows={rs} open={setSelected} selected={selected} filter={f} setFilter={setF} outlierIds={outlierIds} compact={compact} onBulk={bulk?updateRows:undefined}/>
+  const groupTable=(gs,recurring=false)=><Table headers={['Counterparty','Transactions','Money out',recurring?'Approx. interval':'Money in','']}>{gs.map(g=><tr key={g.key}><td><button className="ws-link" onClick={()=>{setMerchant(g.key);go('Merchants')}}>{g.name}</button></td><td>{g.rows.length}</td><td className="ws-num">{money(amount(g.rows,'withdrawal'))}</td><td>{recurring?g.interval+' days':money(amount(g.rows,'deposit'))}</td><td><Button onClick={()=>go('Transactions',{q:g.name})}>Explore</Button></td></tr>)}</Table>
+  const renderPage=()=>{
+    if(page==='Overview')return <><div className="ws-metrics"><Metric label="Latest recorded balance" value={balanceTotal(accountBalances)} detail="Independent of sorting and category filters"/><Metric label="Money in" value={moneySum(rows,'deposit')}/><Metric label="Money out" value={moneySum(rows,'withdrawal')}/><Metric label="Confirmed spending" value={moneySum(spending,'withdrawal')} detail="Excludes unclassified transactions"/></div><div className="ws-chart-grid"><MonthlyChart rows={chart}/><ModeChart rows={chart}/></div><Panel title="Needs review" subtitle="Confirm ambiguous payments before relying on spending totals." action={<Button onClick={()=>go('Transactions',{type:'Unclassified'})}>Review transactions</Button>}><div className="ws-metrics"><Metric label="Unclassified" value={rows.filter(r=>r.type==='Unclassified').length}/><Metric label="Unclassified money out" value={money(totalBy(rows,'Unclassified','withdrawal'))}/><Metric label="Statistical outliers" value={outlierIds.size}/></div></Panel><Panel title="Recent transactions" action={<Button onClick={()=>go('Transactions')}>View all</Button>}>{table(rows.slice().sort((a,b)=>b.dateStr.localeCompare(a.dateStr)||b.order-a.order).slice(0,8))}</Panel></>
+    if(page==='Transactions')return <Panel title="Transaction explorer" subtitle="Select a transaction to inspect or edit it." action={<Button onClick={exportRows}>Export CSV</Button>}>{table(rows,true)}</Panel>
+    if(page==='Accounts')return <><div className="ws-metrics"><Metric label="Recorded balance total" value={balanceTotal(accountBalances)} detail="Not a live bank balance"/><Metric label="Balance as of filter end" value={balanceTotal(periodBalances)}/></div><Panel title="Accounts" action={<Button primary onClick={openImport}>Import statement</Button>}><Table headers={['Account','Latest recorded date','Balance','']}>{accountBalances.map(a=><tr key={a.id}><td>{a.name}</td><td>{readableDate(a.date)}</td><td className="ws-num">{a.balance===null?'—':money(a.balance)}</td><td><Button onClick={()=>go('Transactions',{account:a.id})}>View transactions</Button></td></tr>)}</Table></Panel></>
+    if(page==='Spending')return <><div className="ws-metrics"><Metric label="Confirmed spending" value={moneySum(spending,'withdrawal')}/><Metric label="Unclassified withdrawals" value={money(totalBy(rows,'Unclassified','withdrawal'))}/></div><div className="ws-chart-grid"><CategoryChart rows={spending} onCategoryClick={category=>go('Transactions',{category,type:'Spending'})}/><CategoryTrendChart rows={spending}/><WeekdayChart rows={spending}/><MerchantChart rows={spending}/></div><Panel title="Spending by category"><Table headers={['Category','Amount','Transactions','']}>{cats.map(c=>[c,spending.filter(r=>r.category===c)]).filter(([,rs])=>rs.length).map(([c,rs])=><tr key={c}><td>{c}</td><td>{moneySum(rs,'withdrawal')}</td><td>{rs.length}</td><td><Button onClick={()=>go('Transactions',{category:c,type:'Spending'})}>Explore</Button></td></tr>)}</Table></Panel></>
+    if(page==='Cash flow')return <><div className="ws-metrics"><Metric label="Money in" value={moneySum(rows,'deposit')}/><Metric label="Money out" value={moneySum(rows,'withdrawal')}/><Metric label="Net cash flow" value={money(amount(rows,'deposit')-amount(rows,'withdrawal'))}/><Metric label="Confirmed income" value={money(totalBy(rows,'Income','deposit'))}/></div><div className="ws-chart-grid"><MonthlyChart rows={chart}/><ModeChart rows={chart}/></div><Panel title="Financial classifications"><Table headers={['Classification','Money in','Money out','']}>{TYPES.map(t=><tr key={t}><td>{t}</td><td>{money(totalBy(rows,t,'deposit'))}</td><td>{money(totalBy(rows,t,'withdrawal'))}</td><td><Button onClick={()=>go('Transactions',{type:t})}>Explore</Button></td></tr>)}</Table></Panel><Panel title="Month-by-month comparison"><Table headers={['Month','Money in','Money out','Confirmed spending']}>{[...new Set(rows.map(r=>r.dateStr.slice(0,7)))].sort().map(m=>{const rs=rows.filter(r=>r.dateStr.startsWith(m));return <tr key={m}><td>{m}</td><td>{moneySum(rs,'deposit')}</td><td>{moneySum(rs,'withdrawal')}</td><td>{money(totalBy(rs,'Spending','withdrawal'))}</td></tr>})}</Table></Panel></>
+    if(page==='Merchants'){const gs=merchantGroups(rows),g=gs.find(g=>g.key===merchant);return <><Panel title="Counterparties" subtitle="Unknown beneficiaries are not grouped together.">{groupTable(gs)}</Panel>{g&&<Panel title={g.name} action={<Button onClick={()=>setMerchant('')}>Close profile</Button>}>{table(g.rows)}</Panel>}</>}
+    if(page==='Recurring')return <Panel title="Possible recurring payments" subtitle="Heuristic: at least three identifiable outgoing payments at approximately regular intervals. Not confirmed subscriptions or mandates.">{groupTable(recurringGroups(rows),true)}{!recurringGroups(rows).length&&<Empty>No regular payment pattern detected. Unidentified ACH payments require manual merchant identification.</Empty>}</Panel>
+    if(page==='Outliers')return <><Panel title="Statistical outliers" subtitle="Large withdrawals are flagged using IQR, not classified as fraud."><div className="ws-toolbar"><Select label="IQR multiplier" value={String(f.sensitivity)} onChange={v=>setF({...f,sensitivity:Number(v)})} options={['1','1.5','2','3']}/><Metric label="Upper threshold" value={Number.isFinite(bound)?money(bound):'Insufficient data'}/><Metric label="Flagged withdrawals" value={String(outlierIds.size)}/></div></Panel><OutlierChart rows={chart} outlierIds={outlierIds}/><Panel title="Flagged transactions">{table(rows.filter(r=>outlierIds.has(r.id)))}</Panel></>
+    if(page==='Categories')return <><Panel title="Categories" subtitle="Add your own categories and assign them in the transaction inspector."><div className="ws-toolbar"><TextField label="New category" value={categoryName} onChange={setCategoryName}/><Button primary disabled={!categoryName.trim()} onClick={()=>{edit({...data,categories:[...new Set([...data.categories,categoryName.trim()])]});setCategoryName('')}}>Add</Button></div><div className="ws-chips">{cats.map(c=><button className="ws-chip" key={c} onClick={()=>go('Transactions',{category:c})}>{c}</button>)}</div></Panel><Panel title="Merchant rules"><Table headers={['Merchant','Category','Classification','']}>{Object.entries(data.rules).map(([key,r])=><tr key={key}><td>{key}</td><td>{r.category}</td><td>{r.type}</td><td><Button onClick={()=>{const rules={...data.rules};delete rules[key];edit({...data,rules})}}>Remove rule</Button></td></tr>)}</Table></Panel></>
+    if(page==='Statements')return <Panel title="Statement library" subtitle="Reconciliation reports preserve the original imported totals." action={<Button primary onClick={openImport}>Import statement</Button>}>{data.statements.map(s=><details className="ws-report" key={s.id} open={importReport?.id===s.id?true:undefined}><summary><strong>{s.name}</strong><span>{s.count} rows · {s.warnings?.length||0} warnings</span></summary><div className="ws-metrics"><Metric label="Period" value={readableDate(s.start)+' – '+readableDate(s.end)}/><Metric label="New / duplicate" value={(s.added??s.count)+' / '+(s.duplicates??0)}/>{s.closing!==undefined&&<Metric label="Closing balance" value={money(s.closing)}/>}</div>{s.moneyIn!==undefined&&<p>Opening {money(s.opening)} · In {money(s.moneyIn)} · Out {money(s.moneyOut)}</p>}{s.warnings?.map((w,i)=><p className="ws-warning" key={i}>{w}</p>)}<Button onClick={()=>{if(confirm('Remove this statement and transactions uniquely imported from it? Export a backup first if needed.'))edit({...data,statements:data.statements.filter(x=>x.id!==s.id),rows:data.rows.filter(r=>r.statementId!==s.id)})}}>Remove statement</Button></details>)}{!data.statements.length&&<Empty>Import your original ICICI Excel or CSV file to begin.</Empty>}</Panel>
+    return <><Panel title="Appearance"><Select label="Theme" value={theme} onChange={setTheme} options={['system','light','dark']}/><label className="ws-check"><input type="checkbox" checked={compact} onChange={e=>setCompact(e.target.checked)}/> Compact transaction rows</label></Panel><Panel title="Data and privacy" subtitle="Statements are processed in your browser. Local storage is not encrypted."><label className="ws-check"><input type="checkbox" checked={persist} onChange={e=>setPersist(e.target.checked)}/> Remember this workspace on this device</label><div className="ws-toolbar"><Button onClick={()=>download('statement-workspace.json',JSON.stringify(data,null,2))}>Export full backup</Button><Button onClick={()=>backupRef.current.click()}>Restore backup</Button><Button onClick={()=>{if(confirm('Clear all statements, categories and rules from this device?')){clearLegacy();edit(emptyWorkspace());setSelected(null)}}}>Clear data</Button></div><p className="ws-muted">Ctrl/⌘ K opens transaction search. Escape closes panels. Backup files contain sensitive financial information.</p></Panel><Panel title="Saved views">{data.views.map(v=><div className="ws-toolbar" key={v.id}><Button onClick={()=>go(v.page,v.filter)}>{v.name}</Button><Button onClick={()=>edit({...data,views:data.views.filter(x=>x.id!==v.id)})}>Remove</Button></div>)}</Panel></>
+  }
+  return <div className="ws-shell">
+    <aside className={'ws-nav '+(collapsed?'collapsed ':'')+(mobile?'mobile-open':'')}>
+      <div className="ws-brand"><span className="ws-mark">S</span>{!collapsed&&<div><strong>statement.</strong><small>Personal workspace</small></div>}<button className="ws-icon" aria-label="Collapse navigation" onClick={()=>setCollapsed(!collapsed)}>⇤</button></div>
+      <div className="ws-nav-body">{MENU.map(([group,pages])=><section key={group}>{!collapsed&&<button className="ws-group" onClick={()=>setGroups({...groups,[group]:!groups[group]})}>{group}<span>{groups[group]?'›':'⌄'}</span></button>}{(!groups[group]||collapsed)&&pages.map(p=><button title={p} aria-current={page===p?'page':undefined} className={'ws-nav-item '+(page===p?'active':'')} key={p} onClick={()=>go(p)}><span className="ws-nav-symbol">{SYMBOL[p]}</span>{!collapsed&&p}</button>)}</section>)}
+      {!collapsed&&data.views.length>0&&<section><div className="ws-group">Saved views</div>{data.views.map(v=><button className="ws-nav-item" key={v.id} onClick={()=>go(v.page,v.filter)}>{v.name}</button>)}</section>}</div>
+      <div className="ws-nav-footer"><small>{persist?'● Local workspace':'○ Session only'}</small>{!collapsed&&<Button primary onClick={openImport}>＋ Import statement</Button>}</div>
+    </aside>
+    <div className="ws-main">
+      <header className="ws-topbar"><button className="ws-mobile-toggle ws-icon" onClick={()=>setMobile(!mobile)} aria-label="Open navigation">☰</button><span>Workspace <span className="ws-muted">/</span> {page}</span><div className="ws-top-actions"><Button onClick={()=>setShowFilters(!showFilters)}>Filters {showFilters?'−':'+'}</Button><Button title="Undo" disabled={!undo.length} onClick={undoEdit}>↶</Button><Button title="Redo" disabled={!redo.length} onClick={redoEdit}>↷</Button><Button onClick={openImport}>Import</Button></div></header>
+      <div className="ws-tabs" role="tablist" aria-label="Open workspaces">{tabs.map(t=><div className={'ws-tab '+(page===t?'active':'')} key={t}><button role="tab" aria-selected={page===t} onClick={()=>setPage(t)}>{t}</button>{t!=='Overview'&&<button aria-label={'Close '+t} onClick={()=>{setTabs(tabs.filter(x=>x!==t));if(page===t)setPage('Overview')}}>×</button>}</div>)}</div>
+      <main className="ws-content">
+        {(notice||error)&&<div role={error?'alert':'status'} className={'ws-notice '+(error?'error':'')}>{error||notice}<button onClick={()=>{setNotice('');setError('')}}>×</button></div>}
+        <div className="ws-heading"><div><span className="ws-eyebrow">PERSONAL FINANCE</span><h1>{page}</h1><p>{data.rows.length.toLocaleString('en-IN')} transactions · {data.accounts.length} accounts · INR</p></div><Select label="Side panel" value={split} onChange={setSplit} blank="None" options={['Account summary','Merchant summary']}/></div>
+        {showFilters&&<Panel title="Workspace filters" action={<Button onClick={()=>setF({...DEFAULT})}>Reset</Button>}><div className="ws-filter-grid"><label className="ws-field"><span>Search</span><input ref={searchRef} placeholder="Merchant, narration, note..." value={f.q} onChange={e=>setF({...f,q:e.target.value})}/></label><TextField label="From" type="date" value={f.from} onChange={from=>setF({...f,from})}/><TextField label="To" type="date" value={f.to} onChange={to=>setF({...f,to})}/><Select label="Account" value={f.account} onChange={account=>setF({...f,account})} options={data.accounts} blank="All accounts"/><Select label="Category" value={f.category} onChange={category=>setF({...f,category})} options={cats} blank="All categories"/><Select label="Classification" value={f.type} onChange={type=>setF({...f,type})} options={TYPES} blank="All classifications"/><Select label="Payment mode" value={f.mode} onChange={mode=>setF({...f,mode})} options={modes} blank="All modes"/><Select label="Tag" value={f.tag} onChange={tag=>setF({...f,tag})} options={tags} blank="All tags"/></div><div className="ws-toolbar"><label className="ws-check"><input type="checkbox" checked={f.exclude} onChange={e=>setF({...f,exclude:e.target.checked,outliers:false})}/> Exclude flagged withdrawals</label><label className="ws-check"><input type="checkbox" checked={f.outliers} onChange={e=>setF({...f,outliers:e.target.checked,exclude:false})}/> Only flagged</label><TextField label="Save view as" value={viewName} onChange={setViewName}/><Button disabled={!viewName.trim()} onClick={()=>{edit({...data,views:[...data.views,{id:crypto.randomUUID(),name:viewName.trim(),page,filter:f}]});setViewName('')}}>Save view</Button></div></Panel>}
+        {!data.rows.length&&!['Statements','Settings','Categories'].includes(page)&&<Panel title="Start with a bank statement" subtitle="Upload the original ICICI Excel file, no manual cleanup needed." action={<Button primary onClick={openImport}>Import XLS / XLSX / CSV</Button>}/>}
+        <div className={'ws-work-area '+(split?'split':'')}><div className="ws-page">{renderPage()}</div>{split&&<div className="ws-secondary"><Panel title={split} action={<Button onClick={()=>setSplit('')}>×</Button>}>{split==='Account summary'?accountBalances.map(a=><Metric key={a.id} label={a.name} value={a.balance===null?'—':money(a.balance)}/>):merchantGroups(rows).slice(0,10).map(g=><div className="ws-summary-row" key={g.key}><button className="ws-link" onClick={()=>{setMerchant(g.key);go('Merchants')}}>{g.name}</button><span>{money(amount(g.rows,'withdrawal'))}</span></div>)}</Panel></div>}</div>
       </main>
-
-      <footer className="max-w-[1440px] mx-auto px-6 py-8 text-center text-[11px]" style={{ color: 'var(--text-2)' }}>
-        Parsed entirely in your browser. No data is uploaded anywhere.
-      </footer>
-
-      <LoadingOverlay show={loading} />
-    </>
-  )
+      <footer className="ws-status"><span>Local processing · No bank connection</span><span>{rows.length} matching transactions</span></footer>
+    </div>
+    {current&&<Inspector row={current} close={()=>setSelected(null)} change={patch=>updateRows([current.id],patch)} rule={applyRule} categories={cats}/>}
+    {modal&&<div className="ws-overlay" onClick={()=>!busy&&setModal(false)}><section role="dialog" aria-modal="true" aria-label="Import statement" className="ws-modal" onClick={e=>e.stopPropagation()}><header><h2>Import statement</h2><Button onClick={()=>setModal(false)}>×</Button></header><p>Original ICICI Excel or CSV. Files stay in this browser.</p>{error&&<p className="ws-warning">{error}</p>}<div className="ws-drop" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();if(!busy)readFile(e.dataTransfer.files[0])}}><Button primary disabled={busy} onClick={()=>fileRef.current.click()}>{busy?'Reading…':'Choose XLS, XLSX or CSV'}</Button><p>Or drop a statement here</p></div>{pending&&<><p><strong>{pending.name}</strong> · {pending.parsed.transactions.length} transactions detected</p>{pending.parsed.errors.map((w,i)=><p className="ws-warning" key={i}>{w}</p>)}<Select label="Account" value={account} onChange={setAccount} options={data.accounts} blank="Create new account"/>{!account&&<TextField label="New account name" value={newAccount} onChange={setNewAccount}/>}<label className="ws-check"><input type="checkbox" checked={dedupe} onChange={e=>setDedupe(e.target.checked)}/> Skip matching transactions in this account</label><Button primary onClick={()=>{commitImport();setModal(false)}}>Import into workspace</Button></>}</section></div>}
+    <input ref={fileRef} type="file" hidden accept=".csv,.xls,.xlsx" onChange={e=>{readFile(e.target.files[0]);e.target.value=''}}/>
+    <input ref={backupRef} type="file" hidden accept=".json" onChange={async e=>{const file=e.target.files[0];e.target.value='';if(!file)return;try{const restored=validateBackup(JSON.parse(await file.text()));if(confirm('Replace the current workspace with this backup?'))edit(restored)}catch(err){setError(err.message)}}}/>
+  </div>
 }

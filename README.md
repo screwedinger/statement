@@ -1,63 +1,22 @@
-# Statement Analyzer — ICICI Bank
+# Statement Analyzer
 
-A React + Vite dashboard for analyzing ICICI Bank Excel and CSV statement exports. Everything runs
-client-side in the browser — no data is ever uploaded anywhere.
+Local-first personal finance workspace for original ICICI XLS/XLSX and CSV statements.
 
-## Features
-- Drag-and-drop (or browse) Excel (.xls/.xlsx) and CSV upload with automatic header detection
-- 19-category transaction classification (Groceries, Food, Rent, EMI, Investments, etc.)
-- Payment mode breakdown (UPI / NEFT / IMPS / RTGS / ATM / Card)
-- IQR-based outlier detection with adjustable sensitivity
-- KPI cards: income, expenses, net savings, balance, monthly averages
-- 8 interactive Chart.js charts: monthly income/expense, payment mode split,
-  balance trend, category breakdown (click a slice to filter), category trends
-  over time, spend-by-weekday, outlier scatter plot, top merchants
-- Full-text search, date range, category & payment-mode chip filters
-- Sortable, filterable transactions table
-- CSV export of the currently filtered view
-- Data persists locally (localStorage) between sessions
-
-## Getting started
-
-```bash
-npm install
-npm run dev       # start local dev server
-npm run build      # production build -> dist/
-npm run preview    # preview the production build locally
+## Run
+```sh
+npm ci
+npm run dev
+npm test
+npm run build
 ```
 
-## Project structure
+## Workspace
+Collapsible navigation, internal workspace tabs, independent filters, summary split pane, transaction inspector, editable categories, confirmed financial classifications, merchant rules, recurring-payment candidates, outliers, statement reconciliation, account separation, duplicate suppression, saved views, backup/restore, undo/redo, themes and responsive layouts.
 
-```
-src/
-  lib/                  Pure logic — no React, fully unit-testable
-    parser.js            CSV column detection & row parsing
-    categorizer.js        Category rules, merchant/payment-mode extraction
-    stats.js              mean / median / quartile / IQR outlier bound
-    storage.js             localStorage persistence
-    format.js               currency formatting helpers
-    chartSetup.js             Chart.js controller/element registration
-    chartOptions.js            shared chart option builders
-    useChartColors.js           theme color hook for charts
+## Data boundaries
+Files are parsed locally. Workspace persistence uses browser localStorage, not encrypted storage. The Settings page can disable persistence. Original statement dates are treated as calendar dates. A reported balance is the latest imported record, not a live balance. Classification is user-confirmed; unclassified withdrawals are excluded from confirmed consumption. Recurrence detection and narration-derived counterparties are heuristic. Duplicate detection matches date, narration, debit, credit and balance within an account; verify overlaps. Backups contain financial data.
 
-  components/
-    Header.jsx, UploadView.jsx, ErrorBanner.jsx, LoadingOverlay.jsx
-    FilterBar.jsx, ChipFilters.jsx, OutlierControls.jsx
-    KpiCards.jsx, LargestTransactions.jsx, TransactionsTable.jsx
-    Dashboard.jsx          composes the whole dashboard view
-    charts/                one component per chart (Monthly, Mode, Balance,
-                            Category, CategoryTrend, Weekday, Outlier, Merchant)
-    icons/Icons.jsx          shared SVG icon set
+Legacy saved transactions are migrated best-effort; reimport original statements to confirm dates and balance order.
 
-  App.jsx                top-level state: transactions, filters, sorting, view switching
-  index.css               design system (glass panels, gradients, chips, toggle switch…)
-```
-
-## Statement formats
-
-Expects an ICICI Bank internet-banking / iMobile export with columns for date, remarks/narration,
-withdrawal amount, deposit amount, and balance — in any order, any casing. Column names are
-matched with fuzzy hints, so exports with slightly different headers still work.
-
-
-Original ICICI Detailed Statement Excel files can be imported directly. The importer scans worksheets for the transaction header, ignores metadata above it and non-transaction rows below it, and uses Transaction Date in preference to Value Date. Both legacy XLS and XLSX are supported. CSV behavior is unchanged.
+## Verification
+Synthetic regression tests are included for Excel parsing and workspace logic. Validate against an actual redacted ICICI export before relying on financial reports.
