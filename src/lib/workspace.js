@@ -1,7 +1,8 @@
 import { parseDate, calendarDate } from './parser.js'
+import { TAXONOMY, suggestLifestyle } from './lifestyle.js'
 
 export const TYPES = ['Unclassified','Income','Spending','Investment','Internal transfer','Debt repayment','Refund','Cash withdrawal']
-export const CATEGORIES = ['Uncategorized','Food','Groceries','Shopping','Travel','Fuel','Entertainment','Bills','Education','Health','Rent','Fees','Insurance','Salary','Investments','Transfers','EMI','ATM','Refunds','Misc']
+export const CATEGORIES = Object.keys(TAXONOMY)
 const KEY = 'statement_workspace_v1'
 const OLD = 'sa_transactions_v3'
 export const emptyWorkspace = () => ({version:1, accounts:[], statements:[], rows:[], rules:{}, categories:CATEGORIES, views:[]})
@@ -47,7 +48,7 @@ export function suggestedType(r) {
   if (r.category==='EMI' && r.withdrawal) return 'Debt repayment'
   if (r.category==='Refunds' && r.deposit) return 'Refund'
   if (r.category==='ATM' && r.withdrawal) return 'Cash withdrawal'
-  if (['Food','Groceries','Shopping','Travel','Fuel','Entertainment','Bills','Education','Health','Rent','Fees','Insurance'].includes(r.category) && r.withdrawal) return 'Spending'
+  if (['Food','Groceries','Shopping','Travel','Fuel','Entertainment','Bills','Education','Health','Rent','Fees','Insurance','Food & dining','Snacks & drinks','Sports & recreation','Social & outings','Transportation','Hostel & living','Personal care','Technology','Trips & travel','Gifts','Bills & charges'].includes(r.category) && r.withdrawal) return 'Spending'
   return 'Unclassified'
 }
 const fingerprint = r=>JSON.stringify([r.dateStr,r.remarks,r.withdrawal,r.deposit,r.balance])
@@ -56,7 +57,7 @@ export function addStatement(data, parsed, name, accountId, newName, mergeDuplic
   const account = accountId ? data.accounts.find(a=>a.id===accountId) : {id:crypto.randomUUID(),name:newName.trim()}
   if (!account?.name) throw Error('Choose an account or enter a new account name.')
   const id=crypto.randomUUID()
-  const prepared=parsed.transactions.map(r=>({...r,dateStr:calendarDate(r.date),type:'Unclassified',tags:[]}))
+  const prepared=parsed.transactions.map(r=>({...r,...suggestLifestyle(r),dateStr:calendarDate(r.date),type:'Unclassified',pattern:'Unspecified',necessity:'Unspecified',context:'Unspecified',tags:[]}))
   const ordered=orderStatement(prepared)
   const counts=new Map()
   for(const r of data.rows.filter(r=>r.accountId===account.id)) counts.set(fingerprint(r),(counts.get(fingerprint(r))||0)+1)
