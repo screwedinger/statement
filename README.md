@@ -1,10 +1,10 @@
 # Statement Analyzer — ICICI Bank
 
-A React + Vite dashboard for analyzing ICICI Bank CSV statement exports. Everything runs
+A React + Vite dashboard for analyzing ICICI Bank Excel and CSV statement exports. Everything runs
 client-side in the browser — no data is ever uploaded anywhere.
 
 ## Features
-- Drag-and-drop (or browse) CSV upload with automatic column detection
+- Drag-and-drop (or browse) Excel (.xls/.xlsx) and CSV upload with automatic header detection
 - 19-category transaction classification (Groceries, Food, Rent, EMI, Investments, etc.)
 - Payment mode breakdown (UPI / NEFT / IMPS / RTGS / ATM / Card)
 - IQR-based outlier detection with adjustable sensitivity
@@ -53,8 +53,11 @@ src/
   index.css               design system (glass panels, gradients, chips, toggle switch…)
 ```
 
-## CSV format
+## Statement formats
 
 Expects an ICICI Bank internet-banking / iMobile export with columns for date, remarks/narration,
 withdrawal amount, deposit amount, and balance — in any order, any casing. Column names are
 matched with fuzzy hints, so exports with slightly different headers still work.
+
+
+Original ICICI Detailed Statement Excel files can be imported directly. The importer scans worksheets for the transaction header, ignores metadata above it and non-transaction rows below it, and uses Transaction Date in preference to Value Date. Both legacy XLS and XLSX are supported. CSV behavior is unchanged.
