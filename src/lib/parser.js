@@ -1,5 +1,5 @@
 import Papa from 'papaparse'
-import { categorize, extractMerchant, extractPaymentMode } from './categorizer'
+import { categorize, extractMerchant, extractPaymentMode } from './categorizer.js'
 
 const COLUMN_HINTS = {
   date: ['transaction date', 'txn date', 'value date', 'date'],

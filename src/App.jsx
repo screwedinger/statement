@@ -45,16 +45,19 @@ export default function App() {
   const handleFile = useCallback((file) => {
     setError(null)
     const name = (file.name || '').toLowerCase()
-    if (!name.endsWith('.csv')) {
-      setError({ messages: ['Please upload a .csv file exported from ICICI internet banking.'] })
+    const isExcel = /\.xlsx?$/.test(name)
+    if (!name.endsWith('.csv') && !isExcel) {
+      setError({ messages: ['Please upload a .csv, .xls or .xlsx file exported from ICICI internet banking.'] })
       return
     }
     setLoading(true)
     const reader = new FileReader()
     reader.onload = (e) => {
-      setTimeout(() => {
+      setTimeout(async () => {
         try {
-          const parsed = parseCsv(e.target.result)
+          const parsed = isExcel
+            ? await (await import('./lib/excel')).parseExcel(e.target.result)
+            : parseCsv(e.target.result)
           const { transactions: parsedTxns, errors } = parsed
           if (parsedTxns.length === 0) {
             setLoading(false)
@@ -85,7 +88,8 @@ export default function App() {
       setLoading(false)
       setError({ messages: ['Could not read the selected file.'] })
     }
-    reader.readAsText(file)
+    if (isExcel) reader.readAsArrayBuffer(file)
+    else reader.readAsText(file)
   }, [])
 
   const handleNewUpload = useCallback(() => {
