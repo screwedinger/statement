@@ -28,13 +28,13 @@ export default function MonthlyChart({ rows }) {
   const data = {
     labels,
     datasets: [
-      { label: 'Income', data: income, backgroundColor: '#10b981', borderRadius: 6, maxBarThickness: 26 },
-      { label: 'Expense', data: expense, backgroundColor: '#f43f5e', borderRadius: 6, maxBarThickness: 26 },
+      { label: 'Money in', data: income, backgroundColor: '#10b981', borderRadius: 6, maxBarThickness: 26 },
+      { label: 'Money out', data: expense, backgroundColor: '#f43f5e', borderRadius: 6, maxBarThickness: 26 },
     ],
   }
 
   return (
-    <ChartCard title="Income vs Expense" badge="Monthly" colSpan="lg:col-span-2" isEmpty={labels.length === 0}>
+    <ChartCard title="Monthly cash flow" badge="Monthly" colSpan="lg:col-span-2" isEmpty={labels.length === 0}>
       <Bar data={data} options={baseBarOptions({ textColor, gridColor, showLegend: true })} />
     </ChartCard>
   )

@@ -51,6 +51,7 @@ const MODE_COLORS = {
   'ATM/Cash': '#94a3b8',
   Card: '#f59e0b',
   'Cheque/Transfer': '#f97316',
+  'ACH/NACH': '#64748b',
   Other: '#64748b',
 }
 
@@ -58,7 +59,11 @@ export function categorize(remarksRaw, isExpense) {
   const r = (remarksRaw || '').toLowerCase()
   for (const [category, keywords] of RULES) {
     if (category === 'Salary' && isExpense) continue
-    if (keywords.some((k) => r.includes(k))) return category
+    if (keywords.some((k) => {
+      const needle = k.trim()
+      const index = r.indexOf(needle)
+      return index >= 0 && (!/[a-z0-9]/.test(needle[0]) || index === 0 || !/[a-z0-9]/.test(r[index - 1])) && (!/[a-z0-9]/.test(needle.at(-1)) || !/[a-z0-9]/.test(r[index + needle.length] || ''))
+    })) return category
   }
   return 'Misc'
 }
@@ -66,19 +71,22 @@ export function categorize(remarksRaw, isExpense) {
 export function extractMerchant(remarksRaw) {
   const r = (remarksRaw || '').trim()
   if (!r) return 'Unknown'
+  if (/^(ACH|NACH|ECS)(?:\/|\b)/i.test(r)) return 'Unidentified beneficiary'
+  if (/^(NEFT|IMPS|RTGS)(?:\/|\b)/i.test(r)) return 'Unidentified beneficiary'
   const parts = r
     .split('/')
     .map((p) => p.trim())
     .filter(Boolean)
   if (parts.length >= 2 && /^(UPI|NEFT|IMPS|RTGS|TRF)$/i.test(parts[0])) {
-    return parts[1].slice(0, 28) || 'Unknown'
+    return parts[1] || 'Unknown'
   }
-  return r.slice(0, 28)
+  return 'Unidentified beneficiary'
 }
 
 /** Classify the payment rail independently of category — this answers "UPI vs everything else". */
 export function extractPaymentMode(remarksRaw) {
   const r = (remarksRaw || '').toUpperCase()
+  if (/^(ACH|NACH|ECS)(?:\/|\b)/.test(r)) return 'ACH/NACH'
   if (r.indexOf('UPI') === 0 || r.indexOf('UPI/') > -1) return 'UPI'
   if (r.indexOf('NEFT') === 0 || r.indexOf('NEFT') > -1) return 'NEFT'
   if (r.indexOf('IMPS') === 0 || r.indexOf('IMPS') > -1) return 'IMPS'
