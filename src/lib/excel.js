@@ -45,6 +45,9 @@ export function parseExcel(buffer) {
       const remarks = row[map.remarks]
       const amounts = [row[map.withdrawal], row[map.deposit], row[map.balance]]
       if (!parseDate(date) || !amounts.some((v) => String(v ?? '').trim() !== '')) {
+        if (amounts.some((v) => String(v ?? '').trim() !== '') && String(row[map.date] ?? '').trim()) {
+          return { transactions: [], columnMap: {}, errors: ['Invalid date or missing amounts in Excel transaction table.'] }
+        }
         if (row.some((v) => String(v ?? '').trim() !== '')) skipped++
         continue
       }

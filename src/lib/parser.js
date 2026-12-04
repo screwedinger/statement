@@ -32,23 +32,26 @@ function detectColumns(headers) {
   return map
 }
 
-export function parseAmount(str) {
-  if (str === undefined || str === null) return 0
-  const cleaned = String(str).replace(/[₹,\s]/g, '').trim()
-  if (cleaned === '' || cleaned === '-') return 0
-  const val = parseFloat(cleaned)
-  return isNaN(val) ? 0 : val
+export function parseAmount(value) {
+  const s = String(value ?? '').trim().replace(/[₹,\s]/g, '')
+  if (!s || s === '-') return 0
+  if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(s)) return NaN
+  const n = Number(s)
+  return Number.isFinite(n) ? n : NaN
 }
 
-export function parseDate(str) {
-  if (!str) return null
-  const s = String(str).trim()
-  const m = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})/)
-  if (!m) return null
-  let [, d, mo, y] = m
-  if (y.length === 2) y = '20' + y
-  const dt = new Date(parseInt(y, 10), parseInt(mo, 10) - 1, parseInt(d, 10))
-  return isNaN(dt.getTime()) ? null : dt
+export function parseDate(value) {
+  const s = String(value ?? '').trim()
+  const m = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{2}|\d{4})$/)
+  const iso = s.match(/^(\d{4})-(\d{2})-(\d{2})$/)
+  if (!m && !iso) return null
+  const [d, mo, y] = m ? [Number(m[1]), Number(m[2]), Number(m[3]) + (m[3].length === 2 ? 2000 : 0)] : [Number(iso[3]), Number(iso[2]), Number(iso[1])]
+  const dt = new Date(y, mo - 1, d)
+  return dt.getFullYear() === y && dt.getMonth() === mo - 1 && dt.getDate() === d ? dt : null
+}
+
+export function calendarDate(date) {
+  return date ? [date.getFullYear(), String(date.getMonth() + 1).padStart(2, '0'), String(date.getDate()).padStart(2, '0')].join('-') : null
 }
 
 export function formatDate(dt) {
@@ -63,7 +66,7 @@ export function buildTransaction(id, date, remarks, withdrawal, deposit, balance
   return {
     id,
     date,
-    dateStr: date ? date.toISOString().slice(0, 10) : null,
+    dateStr: date ? calendarDate(date) : null,
     remarks: remarks || '(no remarks)',
     withdrawal,
     deposit,
@@ -94,15 +97,14 @@ export function parseCsv(csvText) {
   const columnMap = detectColumns(headers)
 
   const missing = ['date', 'withdrawal', 'deposit', 'balance'].filter((f) => !columnMap[f])
-  if (missing.length) {
-    errors.push('Could not confidently detect columns for: ' + missing.join(', ') + '. Results may be incomplete.')
-  }
+  if (missing.length) return { transactions: [], errors: ['Missing required columns: ' + missing.join(', ')], columnMap }
   if (!columnMap.remarks) {
     errors.push('No remarks/narration column detected — categorization and merchant detection will be limited.')
   }
 
   const transactions = []
   let skipped = 0
+  let invalid = 0
 
   result.data.forEach((row, i) => {
     const dateRaw = columnMap.date ? row[columnMap.date] : null
@@ -117,6 +119,11 @@ export function parseCsv(csvText) {
       return
     }
 
+    if (!date || ![withdrawal, deposit, balance].every(Number.isFinite) || withdrawal < 0 || deposit < 0 || (withdrawal > 0 && deposit > 0)) {
+      invalid++
+      errors.push('Invalid transaction at CSV row ' + (i + 2) + '. Check date, amounts and balance.')
+      return
+    }
     transactions.push(buildTransaction(i, date, remarks, withdrawal, deposit, balance))
   })
 
@@ -124,7 +131,8 @@ export function parseCsv(csvText) {
     errors.push('Skipped ' + skipped + ' row(s) with no usable date, remarks, or amount.')
   }
 
-  transactions.sort((a, b) => (a.date ? a.date.getTime() : 0) - (b.date ? b.date.getTime() : 0))
+  if (invalid || result.errors.length) return { transactions: [], errors: [...errors, ...result.errors.slice(0, 10).map(e => e.message)], columnMap }
+  // Keep statement order, including the order of transactions on the same day.
 
   return { transactions, errors, columnMap }
 }
